@@ -1,0 +1,109 @@
+/* China Mobile mark31, local-only credentials. No reward/exchange requests. */
+(async () => {
+  'use strict';
+  const BASE = 'https://wx.10086.cn/qwhdhub/api/mark/mark31/';
+  const AUTH = 'cmcc31.auth.v1', LOCK = 'cmcc31.lock.v1';
+  const MAX_AGE = 24 * 60 * 60 * 1000;
+  const now = () => Date.now();
+  const day = () => new Date(now() + 8 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
+  const read = k => { try { return JSON.parse($persistentStore.read(k) || 'null'); } catch (_) { return null; } };
+  const write = (k, v) => { if (!$persistentStore.write(JSON.stringify(v), k)) throw new Error('STORE'); };
+  const notify = text => $notification.post('中国移动·签到有礼', '', text);
+  const valid = x => x && x.success === true && x.code === 'SUCCESS' && x.data && Array.isArray(x.data.markstatus);
+  const todayStatus = (x, d) => {
+    if (!valid(x)) throw new Error('SCHEMA');
+    const rows = x.data.markstatus.filter(r => r && r.date === d);
+    if (rows.length !== 1 || !['0', '1', '2'].includes(String(rows[0].status))) throw new Error('SCHEMA');
+    return String(rows[0].status);
+  };
+  const headers = input => {
+    const out = {};
+    const entries = Array.isArray(input) ? input.map(h => [h.field, h.value]) : Object.entries(input || {});
+    for (const [key, value] of entries) {
+      const k = String(key).toLowerCase();
+      if (!['cookie', 'login-check', 'user-agent', 'referer', 'x-requested-with'].includes(k)) continue;
+      const v = Array.isArray(value) ? value.join(k === 'cookie' ? '; ' : '') : String(value || '');
+      if (!v || /[\r\n]/.test(v)) throw new Error('HEADERS');
+      if (out[k] && k !== 'cookie') throw new Error('HEADERS');
+      out[k] = out[k] ? out[k] + '; ' + v : v;
+    }
+    if (!out.cookie || !out['login-check'] || !out['user-agent']) throw new Error('HEADERS');
+    if (out.referer && !/^https:\/\/wx\.10086\.cn\//.test(out.referer)) throw new Error('HEADERS');
+    return out;
+  };
+  let owner = null;
+  try {
+    // A response hook also receives request headers. Promote only server-validated credentials.
+    if (typeof $request !== 'undefined') {
+      if ($request.url !== BASE + 'markstatus' || $request.method !== 'POST' || typeof $response === 'undefined') return;
+      if (Number($response.status) !== 200) return;
+      const busy = read(LOCK);
+      if (busy && busy.until > now()) return; // Avoid promoting our own scripted status requests.
+      const data = JSON.parse($response.body);
+      todayStatus(data, day());
+      const h = headers($request.headers);
+      const old = read(AUTH);
+      write(AUTH, {headers: h, capturedAt: now(), invalid: false});
+      if (!old || old.invalid || now() - old.capturedAt >= MAX_AGE) notify('已验证并保存本机登录凭据；自动签到需另行启用。');
+      return;
+    }
+    const a = read(AUTH);
+    if (!a || a.invalid || !Number.isFinite(a.capturedAt) || now() < a.capturedAt || now() - a.capturedAt >= MAX_AGE) {
+      notify('凭据缺失或超过24小时安全期限，请手动打开签到页重新捕获。'); return;
+    }
+    const h = headers(a.headers);
+    const existing = read(LOCK);
+    if (existing && existing.until > now()) return;
+    owner = now() + '-' + Math.random().toString(36).slice(2);
+    write(LOCK, {owner, until: now() + 90000});
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const owns = () => { const l = read(LOCK); return l && l.owner === owner && l.until > now(); };
+    if (!owns()) return;
+    const d = day(), attemptKey = 'cmcc31.attempt.' + d;
+    const expire = () => {
+      const current = read(AUTH);
+      if (current && current.capturedAt === a.capturedAt && JSON.stringify(current.headers) === JSON.stringify(a.headers)) {
+        current.invalid = true; write(AUTH, current);
+      }
+    };
+    const post = (endpoint, body) => new Promise((resolve, reject) => {
+      $httpClient.post({url: BASE + endpoint, headers: Object.assign({}, h, {
+        'content-type': 'application/json', accept: 'application/json', origin: 'https://wx.10086.cn'
+      }), body: JSON.stringify(body), timeout: 12, 'auto-redirect': false}, (error, response, text) => {
+        try {
+          if (error) throw new Error('NETWORK');
+          const status = Number(response && response.status);
+          if (status === 401 || status === 403) { expire(); throw new Error('AUTH'); }
+          if (status !== 200) throw new Error('HTTP');
+          const x = JSON.parse(text);
+          if (!x || x.success !== true || x.code !== 'SUCCESS') throw new Error('BUSINESS');
+          resolve(x);
+        } catch (_) { reject(new Error('REQUEST')); }
+      });
+    });
+    const pre = await post('markstatus', {});
+    const s = todayStatus(pre, d);
+    if (s !== '0') { notify(s === '1' ? '今日已签到；未执行重复签到。奖励请手动查看/领取。' : '今日为已处理或特殊状态2；安全跳过，请手动确认。'); return; }
+    if (typeof $argument === 'undefined' || $argument !== 'checkin') { notify('今日尚未签到；当前为仅查询模式。'); return; }
+    if ($persistentStore.read(attemptKey)) { notify('今日已有签到尝试记录，不自动重试；请手动核实。'); return; }
+    if (!owns() || day() !== d) { notify('锁已失效或中国日期变更，已停止。'); return; }
+    // Durable intent written before sending: failures/timeouts never trigger another domark today.
+    write(attemptKey, {owner, state: 'attempted'});
+    if (!owns() || read(attemptKey).owner !== owner) return;
+    try { await post('domark', {date: d}); } catch (_) { /* Verify, never resend. */ }
+    if (day() !== d) { notify('跨中国日期，签到结果待手动核实；不重试。'); return; }
+    try {
+      const after = await post('markstatus', {});
+      if (todayStatus(after, d) === '1') {
+        write(attemptKey, {owner, state: 'verified'});
+        notify('今日签到已由状态接口确认。累计奖励请手动领取；流量券须另外兑换。');
+      } else notify('签到未获状态确认；保留尝试记录，不重试，请手动核实。');
+    } catch (_) { notify('签到后状态验证失败；保留尝试记录，不重试，请手动核实。'); }
+  } catch (_) {
+    // Never include exception text, server messages, headers or body in notifications/logs.
+    notify(typeof $request !== 'undefined' ? '捕获未通过校验，原有凭据未被替换。' : '安全停止：网络、登录、数据格式或本地存储异常；请手动检查。');
+  } finally {
+    try { const l = read(LOCK); if (owner && l && l.owner === owner) $persistentStore.write('', LOCK); } catch (_) {}
+    $done({});
+  }
+})();
