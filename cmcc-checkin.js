@@ -3,7 +3,6 @@
   'use strict';
   const BASE = 'https://wx.10086.cn/qwhdhub/api/mark/mark31/';
   const AUTH = 'cmcc31.auth.v1', LOCK = 'cmcc31.lock.v1';
-  const MAX_AGE = 24 * 60 * 60 * 1000;
   const now = () => Date.now();
   const day = () => new Date(now() + 8 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
   const read = k => { try { return JSON.parse($persistentStore.read(k) || 'null'); } catch (_) { return null; } };
@@ -34,7 +33,7 @@
   let owner = null;
   try {
     // Strict options: unknown/duplicate keys and non-boolean switches fail closed.
-    const options = {capture: true, capture_notify: true, auto_checkin: false, mode: 'query'};
+    const options = {capture: true, capture_notify: true, auto_checkin: false, mode: 'query', credential_max_days: 0};
     const arg = typeof $argument === 'string' ? $argument.trim() : '';
     if (arg === 'checkin') { options.mode = 'checkin'; options.auto_checkin = true; }
     else if (arg) {
@@ -46,6 +45,9 @@
         if (key === 'mode') {
           if (!['query', 'checkin'].includes(value)) throw new Error('OPTIONS');
           options.mode = value;
+        } else if (key === 'credential_max_days') {
+          if (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) > 36500) throw new Error('OPTIONS');
+          options[key] = Number(value);
         } else {
           if (!['true', 'false'].includes(value)) throw new Error('OPTIONS');
           options[key] = value === 'true';
@@ -66,14 +68,18 @@
       const lastNotice = old && old.lastNotifiedAt;
       const shouldNotify = options.capture_notify && (!Number.isFinite(lastNotice) || now() < lastNotice || now() - lastNotice >= 60000);
       write(AUTH, {headers: h, capturedAt: now(), invalid: false, lastNotifiedAt: shouldNotify ? now() : lastNotice});
-      if (shouldNotify) notify('捕获成功：已验证并保存本机登录凭据（24小时本地安全期限）；是否自动签到由 auto_checkin 参数控制。');
+      if (shouldNotify) notify('捕获成功：已验证并保存本机登录凭据；默认无本地时限，每次运行先验证服务端状态（不代表续期）。是否自动签到由 auto_checkin 参数控制。');
       return;
     }
     // Disabled scheduled signup performs no requests and no credential/lock writes.
     if (options.mode === 'checkin' && !options.auto_checkin) return;
     const a = read(AUTH);
-    if (!a || a.invalid || !Number.isFinite(a.capturedAt) || now() < a.capturedAt || now() - a.capturedAt >= MAX_AGE) {
-      notify('凭据缺失或超过24小时安全期限，请手动打开签到页重新捕获。'); return;
+    const recapture = '请开启 capture=true，手动登录并打开官方签到页重新捕获；不必点击签到或领奖。';
+    if (!a || a.invalid || !Number.isFinite(a.capturedAt) || now() < a.capturedAt) {
+      notify('凭据缺失、已失效或捕获时间异常。' + recapture); return;
+    }
+    if (options.credential_max_days > 0 && now() - a.capturedAt >= options.credential_max_days * 86400000) {
+      notify('凭据已达自设本地期限，原数据保留；可调整 credential_max_days 或重新捕获。' + recapture); return;
     }
     const h = headers(a.headers);
     const existing = read(LOCK);
@@ -97,12 +103,12 @@
         try {
           if (error) throw new Error('NETWORK');
           const status = Number(response && response.status);
-          if (status === 401 || status === 403) { expire(); throw new Error('AUTH'); }
+          if (status === 401 || status === 403) { expire(); notify('服务端返回401/403，凭据已标记失效，原数据保留。' + recapture); throw new Error('AUTH'); }
           if (status !== 200) throw new Error('HTTP');
           const x = JSON.parse(text);
           if (!x || x.success !== true || x.code !== 'SUCCESS') throw new Error('BUSINESS');
           resolve(x);
-        } catch (_) { reject(new Error('REQUEST')); }
+        } catch (e) { reject(new Error(e.message === 'AUTH' ? 'AUTH' : 'REQUEST')); }
       });
     });
     const pre = await post('markstatus', {});
@@ -114,7 +120,7 @@
     // Durable intent written before sending: failures/timeouts never trigger another domark today.
     write(attemptKey, {owner, state: 'attempted'});
     if (!owns() || read(attemptKey).owner !== owner) return;
-    try { await post('domark', {date: d}); } catch (_) { /* Verify, never resend. */ }
+    try { await post('domark', {date: d}); } catch (e) { if (e.message === 'AUTH') return; /* Other failures: verify, never resend. */ }
     if (day() !== d) { notify('跨中国日期，签到结果待手动核实；不重试。'); return; }
     try {
       const after = await post('markstatus', {});
@@ -123,9 +129,9 @@
         notify('今日签到已由状态接口确认。累计奖励请手动领取；流量券须另外兑换。');
       } else notify('签到未获状态确认；保留尝试记录，不重试，请手动核实。');
     } catch (_) { notify('签到后状态验证失败；保留尝试记录，不重试，请手动核实。'); }
-  } catch (_) {
+  } catch (e) {
     // Never include exception text, server messages, headers or body in notifications/logs.
-    notify(typeof $request !== 'undefined' ? '捕获未通过校验，原有凭据未被替换。' : '安全停止：网络、登录、数据格式或本地存储异常；请手动检查。');
+    if (e.message !== 'AUTH') notify(typeof $request !== 'undefined' ? '捕获未通过校验，原有凭据未被替换。' : '安全停止：网络、登录、数据格式或本地存储异常；未自动重试签到。请手动检查官方签到页，必要时开启 capture=true 重新捕获。');
   } finally {
     try { const l = read(LOCK); if (owner && l && l.owner === owner) $persistentStore.write('', LOCK); } catch (_) {}
     $done({});
