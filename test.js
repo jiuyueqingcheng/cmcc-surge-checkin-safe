@@ -105,6 +105,27 @@ test('disabled cron -> zero writes and requests',async()=>{const r=await run({ar
 test('enabled cron routes to verified signup',async()=>{const r=await run({argument:'mode=checkin&auto_checkin=true',replies:[ok(status('0')),ok(marked),ok(status('1'))]});assert.equal(r.calls.length,3);});
 test('auto flag alone cannot sign up',async()=>{const r=await run({argument:'auto_checkin=true',replies:[ok(status('0'))]});assert.equal(r.calls.length,1);});
 test('invalid and duplicate options fail closed',async()=>{for(const argument of ['capture=TRUE','auto_checkin=yes','capture=false&capture=true','unknown=true','mode=signup','capture','capture=true=bad']){const r=await run({argument,capture:capture(H)});assert.equal(r.writes,0);assert.equal(r.calls.length,0);}});
+test('module size gate admits synthetic 78000-byte capture without outbound',async()=>{
+ const m=fs.readFileSync(__dirname+'/cmcc-checkin.sgmodule','utf8');
+ const hook=m.split('\n').find(l=>l.startsWith('CMCC31-Capture ='));
+ assert(hook.includes('type=http-response'));assert(hook.includes('requires-body=true'));
+ const limit=Number(hook.match(/(?:^|,)max-size=(\d+)(?:,|$)/)[1]);
+ assert.strictEqual(limit,262144);
+ // Entirely synthetic JSON: no captured response bodies or real credentials.
+ const data=status('1');data.syntheticPadding='';
+ const targetBytes=78000;
+ data.syntheticPadding='x'.repeat(targetBytes-Buffer.byteLength(JSON.stringify(data),'utf8'));
+ const body=JSON.stringify(data),size=Buffer.byteLength(body,'utf8');
+ assert.strictEqual(size,targetBytes);assert(size>65536);assert(size<=limit);
+ // Model only the documented size gate, not the actual Surge runtime.
+ const passesGate=(n,max)=>n<=max;
+ assert(!passesGate(size,65536));assert(passesGate(size,limit));
+ assert(passesGate(limit,limit));assert(!passesGate(limit+1,limit));
+ const r=await run({mem:{},argument:'capture=true&capture_notify=true',capture:capture(H,{status:200,body})});
+ assert.equal(r.writes,1);assert.equal(r.calls.length,0);
+ assert.equal(JSON.parse(r.mem[AUTH]).headers.cookie,H.cookie);
+ assert.equal(r.notes.length,1);assert(r.notes[0].includes('捕获成功'));
+});
 test('module defaults and substituted cron routing',async()=>{
  const m=fs.readFileSync(__dirname+'/cmcc-checkin.sgmodule','utf8');
  const params=Object.fromEntries(m.match(/^#!arguments=(.+)$/m)[1].split(',').map(p=>p.split(':')));
