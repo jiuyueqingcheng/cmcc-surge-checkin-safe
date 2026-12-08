@@ -33,8 +33,28 @@
   };
   let owner = null;
   try {
+    // Strict options: unknown/duplicate keys and non-boolean switches fail closed.
+    const options = {capture: true, capture_notify: true, auto_checkin: false, mode: 'query'};
+    const arg = typeof $argument === 'string' ? $argument.trim() : '';
+    if (arg === 'checkin') { options.mode = 'checkin'; options.auto_checkin = true; }
+    else if (arg) {
+      const seen = new Set();
+      for (const pair of arg.split('&')) {
+        const parts = pair.split('=');
+        if (parts.length !== 2 || seen.has(parts[0]) || !Object.prototype.hasOwnProperty.call(options, parts[0])) throw new Error('OPTIONS');
+        const [key, value] = parts; seen.add(key);
+        if (key === 'mode') {
+          if (!['query', 'checkin'].includes(value)) throw new Error('OPTIONS');
+          options.mode = value;
+        } else {
+          if (!['true', 'false'].includes(value)) throw new Error('OPTIONS');
+          options[key] = value === 'true';
+        }
+      }
+    }
     // A response hook also receives request headers. Promote only server-validated credentials.
     if (typeof $request !== 'undefined') {
+      if (!options.capture) return;
       if ($request.url !== BASE + 'markstatus' || $request.method !== 'POST' || typeof $response === 'undefined') return;
       if (Number($response.status) !== 200) return;
       const busy = read(LOCK);
@@ -43,10 +63,14 @@
       todayStatus(data, day());
       const h = headers($request.headers);
       const old = read(AUTH);
-      write(AUTH, {headers: h, capturedAt: now(), invalid: false});
-      if (!old || old.invalid || now() - old.capturedAt >= MAX_AGE) notify('已验证并保存本机登录凭据；自动签到需另行启用。');
+      const lastNotice = old && old.lastNotifiedAt;
+      const shouldNotify = options.capture_notify && (!Number.isFinite(lastNotice) || now() < lastNotice || now() - lastNotice >= 60000);
+      write(AUTH, {headers: h, capturedAt: now(), invalid: false, lastNotifiedAt: shouldNotify ? now() : lastNotice});
+      if (shouldNotify) notify('捕获成功：已验证并保存本机登录凭据（24小时本地安全期限）；是否自动签到由 auto_checkin 参数控制。');
       return;
     }
+    // Disabled scheduled signup performs no requests and no credential/lock writes.
+    if (options.mode === 'checkin' && !options.auto_checkin) return;
     const a = read(AUTH);
     if (!a || a.invalid || !Number.isFinite(a.capturedAt) || now() < a.capturedAt || now() - a.capturedAt >= MAX_AGE) {
       notify('凭据缺失或超过24小时安全期限，请手动打开签到页重新捕获。'); return;
@@ -84,7 +108,7 @@
     const pre = await post('markstatus', {});
     const s = todayStatus(pre, d);
     if (s !== '0') { notify(s === '1' ? '今日已签到；未执行重复签到。奖励请手动查看/领取。' : '今日为已处理或特殊状态2；安全跳过，请手动确认。'); return; }
-    if (typeof $argument === 'undefined' || $argument !== 'checkin') { notify('今日尚未签到；当前为仅查询模式。'); return; }
+    if (options.mode !== 'checkin' || !options.auto_checkin) { notify('今日尚未签到；当前为仅查询模式。'); return; }
     if ($persistentStore.read(attemptKey)) { notify('今日已有签到尝试记录，不自动重试；请手动核实。'); return; }
     if (!owns() || day() !== d) { notify('锁已失效或中国日期变更，已停止。'); return; }
     // Durable intent written before sending: failures/timeouts never trigger another domark today.
