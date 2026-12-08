@@ -1,10 +1,11 @@
-#!name=中国移动签到有礼（保守版 v0.1.1）
-#!desc=仅验证捕获；定时签到默认注释关闭。凭据仅保存在Surge本地，奖励需手动领取。
+#!name=中国移动签到有礼（保守版 v0.1.2）
+#!desc=本机凭据验证捕获，可关闭捕获/通知、自定义cron；自动签到默认关闭，奖励手动领取。
+#!arguments=capture:true,capture_notify:true,auto_checkin:false,cron:15 9 * * *
+#!arguments-desc=capture：true开启Cookie捕获/false关闭（不删除已有凭据）；capture_notify：true通知捕获成功/false静默，60秒防刷屏；auto_checkin：true自动签到/false关闭且不查询，首次验证请保持false；cron：五段cron，默认15 9 * * *为设备当地09:15，30 20 * * *为20:30，只填表达式不加引号。
 
 [Script]
-CMCC31-Capture = type=http-response,pattern=^https://wx\.10086\.cn/qwhdhub/api/mark/mark31/markstatus$,requires-body=true,max-size=65536,full-header-mode=true,script-path=https://cdn.jsdelivr.net/gh/jiuyueqingcheng/cmcc-surge-checkin-safe@c91dfda418c6d9b979fbc780f6c563b288c1a928/cmcc-checkin.js,timeout=5
-# 用户完成有效捕获并明确选择自动签到后，才取消下一行注释。设备本地时间09:15触发，提交日期固定中国时区。
-# CMCC31-Checkin = type=cron,cronexp="15 9 * * *",script-path=https://cdn.jsdelivr.net/gh/jiuyueqingcheng/cmcc-surge-checkin-safe@c91dfda418c6d9b979fbc780f6c563b288c1a928/cmcc-checkin.js,argument=checkin,timeout=60,wake-system=true
+CMCC31-Capture = type=http-response,pattern=^https://wx\.10086\.cn/qwhdhub/api/mark/mark31/markstatus$,requires-body=true,max-size=65536,full-header-mode=true,script-path=https://cdn.jsdelivr.net/gh/jiuyueqingcheng/cmcc-surge-checkin-safe@dc7cbaf80778b8f22294c36e560217065de818ff/cmcc-checkin.js,argument="capture={{{capture}}}&capture_notify={{{capture_notify}}}",timeout=5
+CMCC31-Checkin = type=cron,cronexp="{{{cron}}}",script-path=https://cdn.jsdelivr.net/gh/jiuyueqingcheng/cmcc-surge-checkin-safe@dc7cbaf80778b8f22294c36e560217065de818ff/cmcc-checkin.js,argument="mode=checkin&auto_checkin={{{auto_checkin}}}",timeout=60,wake-system=true
 
 [MITM]
 hostname = %APPEND% wx.10086.cn

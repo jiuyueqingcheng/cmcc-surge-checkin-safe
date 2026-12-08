@@ -11,10 +11,10 @@ const marked = {success:true,code:'SUCCESS',status:'PRIZE_NO_CONFIG',data:{taskA
 const store = () => ({[AUTH]:JSON.stringify({headers:H,capturedAt:T,invalid:false})});
 async function run(o={}) {
   const mem=o.mem || store(), calls=[], notes=[], replies=[...(o.replies || [])];
-  let done=0, clock=o.time===undefined?T:o.time;
+  let done=0, writes=0, clock=o.time===undefined?T:o.time;
   class Clock extends Date { constructor(...a){super(...(a.length?a:[clock]));} static now(){return clock;} }
   const context={Date:Clock,setTimeout,Math,JSON,Promise,
-    $persistentStore:{read:k=>mem[k] || null,write:(v,k)=>{if(o.failStore)return false;mem[k]=v;return true;}},
+    $persistentStore:{read:k=>mem[k] || null,write:(v,k)=>{writes++;if(o.failStore)return false;mem[k]=v;return true;}},
     $notification:{post:(a,b,c)=>notes.push(c)},$done:()=>done++,
     $httpClient:{post:(req,cb)=>{
       assert(req.url===BASE+'markstatus' || req.url===BASE+'domark');
@@ -32,7 +32,7 @@ async function run(o={}) {
   assert.strictEqual(done,1); assert.strictEqual(replies.length,0);
   for(const n of notes) for(const secret of ['fixture-login','fixture-agent','fixture=one','fake=fixture']) assert(!n.includes(secret));
   assert(calls.filter(r=>r.url.endsWith('/domark')).length<=1);
-  return {mem,calls,notes};
+  return {mem,calls,notes,writes};
 }
 const cases=[];const test=(name,fn)=>cases.push([name,fn]);
 test('no credentials -> zero requests',async()=>assert.equal((await run({mem:{}})).calls.length,0));
@@ -97,4 +97,23 @@ test('header CRLF rejected',async()=>{const r=await run({mem:{},capture:capture(
 test('foreign Referer rejected',async()=>{const r=await run({mem:{},capture:capture(Object.assign({},H,{referer:'https://example.invalid/'}))});assert(!r.mem[AUTH]);});
 test('duplicate login-check rejected',async()=>{const h=Object.entries(H).map(([field,value])=>({field,value}));h.push({field:'Login-Check',value:'fixture-two'});const r=await run({mem:{},capture:capture(h)});assert(!r.mem[AUTH]);});
 test('five-day fixture verifies without claiming rewards',async()=>{const pre=status('0'),post=status('1');pre.data.userinfo.accumulateTimes=4;post.data.userinfo.accumulateTimes=5;const r=await run({replies:[ok(pre),ok(marked),ok(post)]});assert.equal(r.calls.length,3);assert.equal(JSON.parse(r.mem['cmcc31.attempt.'+DATE]).state,'verified');});
+test('capture disabled -> zero writes, requests and notices',async()=>{const r=await run({argument:'capture=false',capture:capture(H)});assert.equal(r.writes,0);assert.equal(r.calls.length,0);assert.equal(r.notes.length,0);});
+test('capture enabled -> success notice even with existing credentials',async()=>{const r=await run({argument:'capture=true&capture_notify=true',capture:capture(H)});assert.equal(r.writes,1);assert(r.notes[0].includes('捕获成功'));});
+test('capture notice disabled still saves',async()=>{const r=await run({argument:'capture=true&capture_notify=false',capture:capture(H)});assert.equal(r.writes,1);assert.equal(r.notes.length,0);});
+test('capture notices debounce then resume at 60 seconds',async()=>{const a=await run({argument:'capture=true',capture:capture(H)});const b=await run({mem:a.mem,argument:'capture=true',capture:capture(H),time:T+59999});assert.equal(b.notes.length,0);const c=await run({mem:b.mem,argument:'capture=true',capture:capture(H),time:T+60000});assert.equal(c.notes.length,1);});
+test('disabled cron -> zero writes and requests',async()=>{const r=await run({argument:'mode=checkin&auto_checkin=false'});assert.equal(r.writes,0);assert.equal(r.calls.length,0);assert.equal(r.notes.length,0);});
+test('enabled cron routes to verified signup',async()=>{const r=await run({argument:'mode=checkin&auto_checkin=true',replies:[ok(status('0')),ok(marked),ok(status('1'))]});assert.equal(r.calls.length,3);});
+test('auto flag alone cannot sign up',async()=>{const r=await run({argument:'auto_checkin=true',replies:[ok(status('0'))]});assert.equal(r.calls.length,1);});
+test('invalid and duplicate options fail closed',async()=>{for(const argument of ['capture=TRUE','auto_checkin=yes','capture=false&capture=true','unknown=true','mode=signup','capture','capture=true=bad']){const r=await run({argument,capture:capture(H)});assert.equal(r.writes,0);assert.equal(r.calls.length,0);}});
+test('module defaults and substituted cron routing',async()=>{
+ const m=fs.readFileSync(__dirname+'/cmcc-checkin.sgmodule','utf8');
+ const params=Object.fromEntries(m.match(/^#!arguments=(.+)$/m)[1].split(',').map(p=>p.split(':')));
+ assert.deepEqual(params,{capture:'true',capture_notify:'true',auto_checkin:'false',cron:'15 9 * * *'});
+ const render=p=>m.replace(/\{\{\{(\w+)\}\}\}/g,(_,k)=>p[k]);
+ const cron=render(params).split('\n').find(l=>l.startsWith('CMCC31-Checkin ='));
+ assert(cron.includes('cronexp="15 9 * * *"'));
+ const argument=cron.match(/argument="([^"]+)"/)[1];assert.equal(argument,'mode=checkin&auto_checkin=false');
+ const r=await run({argument});assert.equal(r.calls.length,0);assert.equal(r.writes,0);
+ assert(render({...params,cron:'30 20 * * *'}).includes('cronexp="30 20 * * *"'));
+});
 (async()=>{for(const [name,fn]of cases){await fn();console.log('PASS '+name);}console.log(`\n${cases.length}/${cases.length} offline tests passed; all HTTP calls mocked; no live CMCC requests.`);})().catch(e=>{console.error(e);process.exitCode=1;});

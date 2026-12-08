@@ -8,13 +8,30 @@
 - `cmcc-checkin.sgmodule`：Surge 模块。安装前阅读全部代码及下列限制。
 - `test.js`：纯 Node.js VM 模拟测试，全部请求由假响应代替，无依赖。运行 `node test.js`。
 
-推荐安装 **v0.1.1**：[下载模块](https://cdn.jsdelivr.net/gh/jiuyueqingcheng/cmcc-surge-checkin-safe@v0.1.1/cmcc-checkin.sgmodule)。也可将该 URL 中的标签替换为 GitHub 显示的完整提交 SHA，获得不可变的模块地址；模块内脚本已绑定不可变提交。通过 Surge 的模块安装入口导入。v0.1.0 保留历史，v0.1.1 将脚本下载改为经 TLS 校验的 jsDelivr 固定提交地址，不改变签到逻辑。保持 cron 注释，不与旧版或其他同接口的捕获模块同时使用。Surge 对同 URL 的 response 脚本只执行首个匹配项。
+推荐安装 **v0.1.2**：[下载模块](https://cdn.jsdelivr.net/gh/jiuyueqingcheng/cmcc-surge-checkin-safe@v0.1.2/cmcc-checkin.sgmodule)。版本标签便于查找；如需不可变模块地址，将标签替换为 GitHub 显示的完整提交 SHA。模块内脚本绑定不可变提交。通过 Surge 模块安装入口导入，先停用旧版，仅保留一份；同 URL 的 response 脚本只执行首个启用且匹配的脚本。
 
-用户自行决定是否启用 MITM，并安装及信任 Surge CA；模块仅追加 `wx.10086.cn`，不会替用户安装证书。然后正常打开官方签到页加载状态，**不必再次点击签到、补签或领奖**。成功捕获会通知“已验证并保存本机登录凭据”。不要分享请求头、Surge 存储或诊断包。
+### 模块参数（安装或编辑模块参数时填写）
 
-需要查询时可在 Surge 脚本编辑器运行不带 `argument=checkin` 的脚本，只查状态。确认愿意自动签到后，才自行取消 cron 行注释。cron 按设备本地时间 09:15 触发，提交日期始终为 UTC+8；避免中国午夜附近执行。`wake-system=true` 只提高后台唤醒机会，不保证 iOS 永不漏跑。
+| 参数 | 默认值 | 操作说明 |
+| --- | --- | --- |
+| `capture` | `true` | `true` 开启 Cookie 捕获，`false` 关闭。关闭后不写凭据、不通知、不发请求，不删除已存凭据，也不关闭已有凭据的签到能力。 |
+| `capture_notify` | `true` | `true` 成功捕获通知，`false` 成功时静默；同一分钟内重复成功不刷屏。校验失败仍可能提示安全错误。 |
+| `auto_checkin` | `false` | `false` 关闭自动签到，定时触发立即返回，不查询、不写存储；确认捕获成功且愿意自动签到后改为 `true`。 |
+| `cron` | `15 9 * * *` | 五段 cron（分 时 日 月 周），默认设备当地时间09:15；例如 `30 20 * * *` 是每日20:30。只填表达式，不加引号。 |
 
-**发布过程未安装或启用此模块，未调用任何实时中国移动接口；离线测试通过不代表已经在 Surge 真机成功运行。**
+布尔参数只接受小写 `true` / `false`，不是中文“开/关”。关闭所有自动行为需要将 `capture`、`auto_checkin` 都设为 `false`，或停用模块。cron 行存在不等于已获准签到；脚本内开关默认拒绝签到。参数不是修改已有 Cookie，也不会延长24小时本地上限。
+
+遵循 Surge 官方当前文档使用 `#!arguments`、`#!arguments-desc` 和 `{{{name}}}` 占位符；不是未经文档确认的 `argument-list` / `argument-desc`。模块参数元数据与脚本 `argument` 是两层：后者把替换后的开关字符串交给 `$argument`。官方参数表章节标注 Mac 5.5.0+，未明确列出 iOS 最低版本；请使用支持参数表的当前 Surge iOS。若安装界面没有参数编辑入口，先检查版本，不要绕过占位符自行强行启用。
+
+用户自行决定是否启用 MITM，并安装及信任 Surge CA；模块仅追加 `wx.10086.cn`，不会替用户安装证书。然后正常打开官方签到页加载状态，**不必再次点击签到、补签或领奖**。成功捕获通知“捕获成功：已验证并保存本机登录凭据”。不要分享请求头、Surge 存储或诊断包。
+
+需要查询时可在 Surge 脚本编辑器运行不带参数的脚本，只查状态。无参数不会签到；`mode=checkin&auto_checkin=true` 才明确启用签到，兼容旧版手动 `argument=checkin`。cron 使用设备本地时区，提交日期始终为 UTC+8；避免中国午夜附近执行。`wake-system=true` 只提高后台唤醒机会，不保证 iOS 永不漏跑。
+
+### v0.1.2 通知修复
+
+旧版只在首次、失效或本地过期后捕获时通知；24小时内重复捕获会成功更新凭据但静默。新版在成功验证且保存后通知，60秒防刷屏，可由 `capture_notify` 关闭。不把没有弹窗直接归因于推送权限；安装模块本身也不会产生捕获通知，需要实际加载匹配的官方状态请求。未匹配、非POST、非200、正在执行本脚本请求或响应超过64KiB时仍可能安全跳过。`full-header-mode` 头数组和 Number 状态字段均保持官方定义，不引入猜测的HTTP状态行解析。
+
+**发布过程未安装或启用新版模块，未调用任何实时中国移动接口；离线测试通过不代表已经在 Surge 真机成功运行。**
 
 ## 捕获与请求安全
 
@@ -29,7 +46,7 @@ Surge 官方当前文档定义 `$response.status` 为 **Number**，HTTP 客户�
 ## 签到策略与重要限制
 
 - **凭据捕获满24小时即停止使用，须手动打开官方签到页重新捕获。** 这是本地安全上限，不是服务端 Cookie 寿命；不是删除本地凭据。这一限制意味着本版本不能长期无人值守每日签到。自身请求有锁保护，不会延长捕获时间。HTTP 401/403 标记失效，其他未知业务错误只停止。
-- 无明确 `argument=checkin` 时仅查询。仅当天状态 `0` 允许签到；状态 `1` 跳过重复签到，`2` 作为含义未明确的特殊状态安全跳过。
+- 未明确使用 `mode=checkin&auto_checkin=true`（或兼容的 `argument=checkin`）时不提交签到；无参数只查询，关闭定时签到则不查询。仅当天状态 `0` 允许签到；状态 `1` 跳过重复签到，`2` 作为含义未明确的特殊状态安全跳过。
 - 签到体为 `{date:"YYYYMMDD"}`，日期固定 UTC+8 当天，不补签、不支持任意日期。
 - 每个中国日期最多一次本地提交尝试：发送前持久化意图；超时或业务错误不重发，只做一次事后状态查询；当天状态变成 `1` 才报告已确认。`PRIZE_NO_CONFIG` 不能单独判成签到失败，也不能单独作为成功依据。
 - 已有或损坏的尝试记录均阻止重发，不要为重试删除记录。每日记录逐日增加，没有自动清理。
@@ -40,11 +57,14 @@ Surge 官方当前文档定义 `$response.status` 为 **Number**，HTTP 客户�
 
 ## 验证与审查
 
-`node --check cmcc-checkin.js`、`node --check test.js`，然后 `node test.js`。共33项离线测试：凭据过期边界、未来时间、401/403、重定向、错误响应、状态缺失/重复/未知、重入、跨日、持久化失败、超时不重发、特殊奖品状态、多行 Cookie、头注入、异站 Referer、错误捕获不覆盖凭据及自发请求不续期。
+`node --check cmcc-checkin.js`、`node --check test.js`，然后 `node test.js`。共42项离线测试：开关严格解析、关闭捕获零写入、成功通知及60秒防刷屏、默认关闭定时任务零请求、cron占位符替换和签到路由，以及原有凭据过期边界、未来时间、401/403、重定向、错误响应、状态缺失/重复/未知、重入、跨日、持久化失败、超时不重发、特殊奖品状态、多行 Cookie、头注入、异站 Referer、错误捕获不覆盖凭据及自发请求不续期。
 
 公开发布白名单仅为上述三个文件与本 README；没有真实 Cookie、账号、令牌、原始捕获、个人会话编号或本机路径。模块更新须重新审查固定提交代码；不要盲目替换为可变分支 URL。
 
 ## Surge 官方依据
+
+- [模块参数表：arguments、arguments-desc、三大括号占位符](https://manual.nssurge.com/profile/module.html)
+- [HTTP API 只读模块、脚本及资源状态](https://manual.nssurge.com/tools/http-api.html)
 
 - [脚本配置与 full-header-mode](https://manual.nssurge.com/scripting/overview.html)
 - [HTTP response 输入及 Number 状态字段](https://manual.nssurge.com/scripting/http-response.html)
