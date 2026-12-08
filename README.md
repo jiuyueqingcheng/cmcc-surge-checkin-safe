@@ -8,7 +8,7 @@
 - `cmcc-checkin.sgmodule`：Surge 模块。安装前阅读全部代码及下列限制。
 - `test.js`：纯 Node.js VM 模拟测试，全部请求由假响应代替，无依赖。运行 `node test.js`。
 
-在 GitHub 的 `v0.1.0` 标签或固定提交中打开模块文件，复制其 Raw HTTPS 地址，通过 Surge 的模块安装入口导入。保持 cron 注释，不与旧版或其他同接口的捕获模块同时使用。Surge 对同 URL 的 response 脚本只执行首个匹配项。
+推荐安装 **v0.1.1**：[下载模块](https://cdn.jsdelivr.net/gh/jiuyueqingcheng/cmcc-surge-checkin-safe@v0.1.1/cmcc-checkin.sgmodule)。也可将该 URL 中的标签替换为 GitHub 显示的完整提交 SHA，获得不可变的模块地址；模块内脚本已绑定不可变提交。通过 Surge 的模块安装入口导入。v0.1.0 保留历史，v0.1.1 将脚本下载改为经 TLS 校验的 jsDelivr 固定提交地址，不改变签到逻辑。保持 cron 注释，不与旧版或其他同接口的捕获模块同时使用。Surge 对同 URL 的 response 脚本只执行首个匹配项。
 
 用户自行决定是否启用 MITM，并安装及信任 Surge CA；模块仅追加 `wx.10086.cn`，不会替用户安装证书。然后正常打开官方签到页加载状态，**不必再次点击签到、补签或领奖**。成功捕获会通知“已验证并保存本机登录凭据”。不要分享请求头、Surge 存储或诊断包。
 
