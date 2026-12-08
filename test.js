@@ -36,7 +36,11 @@ async function run(o={}) {
 }
 const cases=[];const test=(name,fn)=>cases.push([name,fn]);
 test('no credentials -> zero requests',async()=>assert.equal((await run({mem:{}})).calls.length,0));
-test('expired credentials -> zero requests',async()=>assert.equal((await run({time:T+86400001})).calls.length,0));
+test('credentials older than 24h can sign after fresh server validation',async()=>{
+ const mem=store();const capturedAt=T-30*86400000;mem[AUTH]=JSON.stringify({headers:H,capturedAt,invalid:false});
+ const r=await run({mem,replies:[ok(status('0')),ok(marked),ok(status('1'))]});
+ assert.equal(r.calls.length,3);assert.equal(JSON.parse(r.mem[AUTH]).capturedAt,capturedAt);
+});
 test('future timestamp -> zero requests',async()=>assert.equal((await run({time:T-1})).calls.length,0));
 test('already signed -> only status',async()=>assert.equal((await run({replies:[ok(status('1'))]})).calls.length,1));
 test('special state2 -> no signup',async()=>assert.equal((await run({replies:[ok(status('2'))]})).calls.length,1));
@@ -89,7 +93,7 @@ test('query-bearing URL capture ignored',async()=>{
 test('scripted request cannot refresh capture expiry while locked',async()=>{
  const mem=store(),before=mem[AUTH];mem[LOCK]=JSON.stringify({owner:'run',until:T+1000});await run({mem,capture:capture(H)});assert.equal(mem[AUTH],before);
 });
-test('exactly 24 hours old -> zero requests',async()=>assert.equal((await run({time:T+86400000})).calls.length,0));
+test('exactly 24 hours old with default cap still queries',async()=>{const mem=store();mem[AUTH]=JSON.stringify({headers:H,capturedAt:T-86400000,invalid:false});const r=await run({mem,argument:'mode=query',replies:[ok(status('0'))]});assert.equal(r.calls.length,1);});
 test('HTTP403 invalidates credentials',async()=>{const r=await run({replies:[{status:403,body:'{}'}]});assert(JSON.parse(r.mem[AUTH]).invalid);});
 test('numeric string capture status accepted',async()=>{const r=await run({mem:{},capture:capture(H,{status:'200',body:JSON.stringify(status('0'))})});assert(r.mem[AUTH]);});
 test('HTTP status line rejected conservatively',async()=>{const r=await run({mem:{},capture:capture(H,{status:'HTTP/1.1 200 OK',body:JSON.stringify(status('0'))})});assert(!r.mem[AUTH]);});
@@ -129,12 +133,56 @@ test('module size gate admits synthetic 78000-byte capture without outbound',asy
 test('module defaults and substituted cron routing',async()=>{
  const m=fs.readFileSync(__dirname+'/cmcc-checkin.sgmodule','utf8');
  const params=Object.fromEntries(m.match(/^#!arguments=(.+)$/m)[1].split(',').map(p=>p.split(':')));
- assert.deepEqual(params,{capture:'true',capture_notify:'true',auto_checkin:'false',cron:'15 9 * * *'});
+ assert.deepEqual(params,{capture:'true',capture_notify:'true',auto_checkin:'false',cron:'15 9 * * *',credential_max_days:'0'});
  const render=p=>m.replace(/\{\{\{(\w+)\}\}\}/g,(_,k)=>p[k]);
  const cron=render(params).split('\n').find(l=>l.startsWith('CMCC31-Checkin ='));
  assert(cron.includes('cronexp="15 9 * * *"'));
- const argument=cron.match(/argument="([^"]+)"/)[1];assert.equal(argument,'mode=checkin&auto_checkin=false');
+ const argument=cron.match(/argument="([^"]+)"/)[1];assert.equal(argument,'mode=checkin&auto_checkin=false&credential_max_days=0');
  const r=await run({argument});assert.equal(r.calls.length,0);assert.equal(r.writes,0);
  assert(render({...params,cron:'30 20 * * *'}).includes('cronexp="30 20 * * *"'));
+});
+test('optional cap rejects exactly at boundary without changing auth',async()=>{
+ const mem=store();mem[AUTH]=JSON.stringify({headers:H,capturedAt:T-86400000,invalid:false});const before=mem[AUTH];
+ const r=await run({mem,argument:'mode=checkin&auto_checkin=true&credential_max_days=1'});assert.equal(r.calls.length,0);assert.equal(r.writes,0);assert.equal(mem[AUTH],before);
+});
+test('optional cap permits just before boundary',async()=>{
+ const mem=store();mem[AUTH]=JSON.stringify({headers:H,capturedAt:T-86400000+1,invalid:false});
+ assert.equal((await run({mem,argument:'credential_max_days=1',replies:[ok(status('0'))]})).calls.length,1);
+});
+test('zero cap permits very old credentials without modifying capture time',async()=>{
+ const mem=store();mem[AUTH]=JSON.stringify({headers:H,capturedAt:T-1000*86400000,invalid:false});const before=mem[AUTH];
+ const r=await run({mem,argument:'credential_max_days=0',replies:[ok(status('1'))]});assert.equal(r.calls.length,1);assert.equal(mem[AUTH],before);
+});
+test('invalid cap values fail closed',async()=>{
+ for(const value of ['-1','1.5','01','+1','1e2','NaN','Infinity','36501','9007199254740992','', ' 1']) {
+ const r=await run({argument:'mode=checkin&auto_checkin=true&credential_max_days='+value});assert.equal(r.calls.length,0);assert.equal(r.writes,0);}
+ const r=await run({argument:'credential_max_days=0&credential_max_days=1'});assert.equal(r.calls.length,0);
+});
+test('old auth HTTP401/403 retained invalid and future runs make no requests',async()=>{
+ for(const code of [401,403]) {const mem=store();mem[AUTH]=JSON.stringify({headers:H,capturedAt:T-99*86400000,invalid:false});
+ const r=await run({mem,replies:[{status:code,body:'fixture-login'}]});assert.equal(r.calls.length,1);
+ const a=JSON.parse(mem[AUTH]);assert(a.invalid);assert.equal(a.capturedAt,T-99*86400000);assert.deepEqual(a.headers,H);
+ assert(r.notes.some(n=>n.includes('capture=true')&&n.includes('401/403')));assert.equal((await run({mem})).calls.length,0);}
+});
+test('unknown and expired business responses stop without invalidating auth',async()=>{
+ for(const x of [{success:false,code:'EXPIRED',message:'fixture-login'},{success:false,code:'LOGIN_EXPIRED'},{success:true,code:'UNKNOWN'},null]) {
+ const mem=store(),before=mem[AUTH];const r=await run({mem,replies:[ok(x)]});assert.equal(r.calls.length,1);assert.equal(mem[AUTH],before);assert(!mem['cmcc31.attempt.'+DATE]);}
+});
+test('transient network and HTTP errors do not expire auth and later run works',async()=>{
+ for(const reply of [{error:'fixture-login'},{status:429,body:'{}'},{status:500,body:'{}'},{status:200,body:'not-json'}]) {
+ const mem=store(),before=mem[AUTH];const r=await run({mem,replies:[reply]});assert.equal(r.calls.length,1);assert.equal(mem[AUTH],before);
+ assert.equal((await run({mem,replies:[ok(status('0')),ok(marked),ok(status('1'))]})).calls.length,3);}
+});
+test('domark authentication failure stops further requests and keeps durable attempt',async()=>{
+ const r=await run({replies:[ok(status('0')),{status:401,body:'{}'}]});assert.equal(r.calls.length,2);assert(JSON.parse(r.mem[AUTH]).invalid);assert.equal(JSON.parse(r.mem['cmcc31.attempt.'+DATE]).state,'attempted');
+});
+test('next day revalidates server before signing with same captured credentials',async()=>{
+ const first=await run({replies:[ok(status('0')),ok(marked),ok(status('1'))]});const before=first.mem[AUTH];
+ const next=await run({mem:first.mem,time:T+86400000,replies:[ok(status('0','20261209')),ok(marked),ok(status('1','20261209'))]});
+ assert.equal(next.calls.length,3);assert(next.calls[0].url.endsWith('markstatus'));assert.deepEqual(JSON.parse(next.calls[1].body),{date:'20261209'});assert.equal(next.mem[AUTH],before);
+});
+test('manual validated capture restores invalid auth without resetting attempt',async()=>{
+ const mem=store();mem[AUTH]=JSON.stringify({headers:H,capturedAt:T-86400000,invalid:true});mem['cmcc31.attempt.'+DATE]='keep';
+ await run({mem,capture:capture(H)});const a=JSON.parse(mem[AUTH]);assert(!a.invalid);assert.equal(a.capturedAt,T);assert.equal(mem['cmcc31.attempt.'+DATE],'keep');
 });
 (async()=>{for(const [name,fn]of cases){await fn();console.log('PASS '+name);}console.log(`\n${cases.length}/${cases.length} offline tests passed; all HTTP calls mocked; no live CMCC requests.`);})().catch(e=>{console.error(e);process.exitCode=1;});
