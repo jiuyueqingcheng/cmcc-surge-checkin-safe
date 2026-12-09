@@ -14,7 +14,7 @@ async function run(o={}) {
   let done=0, writes=0, clock=o.time===undefined?T:o.time;
   class Clock extends Date { constructor(...a){super(...(a.length?a:[clock]));} static now(){return clock;} }
   const context={Date:Clock,setTimeout,Math,JSON,Promise,
-    $persistentStore:{read:k=>mem[k] || null,write:(v,k)=>{writes++;if(o.failStore)return false;mem[k]=v;return true;}},
+    $persistentStore:{read:k=>{if(o.throwRead===k)throw new Error('fixture-login');return mem[k] || null;},write:(v,k)=>{writes++;if(o.throwWrite===k)throw new Error('fixture-login');if(o.failStore || o.failWrite===k)return false;mem[k]=v;return true;}},
     $notification:{post:(a,b,c)=>notes.push(c)},$done:()=>done++,
     $httpClient:{post:(req,cb)=>{
       assert(req.url===BASE+'markstatus' || req.url===BASE+'domark');
@@ -184,5 +184,41 @@ test('next day revalidates server before signing with same captured credentials'
 test('manual validated capture restores invalid auth without resetting attempt',async()=>{
  const mem=store();mem[AUTH]=JSON.stringify({headers:H,capturedAt:T-86400000,invalid:true});mem['cmcc31.attempt.'+DATE]='keep';
  await run({mem,capture:capture(H)});const a=JSON.parse(mem[AUTH]);assert(!a.invalid);assert.equal(a.capturedAt,T);assert.equal(mem['cmcc31.attempt.'+DATE],'keep');
+});
+const hasCode=(r,c)=>assert(r.notes.some(n=>n.includes('['+c+']')),c);
+test('precheck diagnostics distinguish network HTTP JSON business and schema',async()=>{
+ for(const [reply,code] of [[{error:'fixture-login'},'NETWORK'],[{status:302,body:'fixture-login'},'HTTP:302'],[{status:429,body:'fixture-login'},'HTTP:429'],[{status:500,body:'fixture-login'},'HTTP:500'],[{body:'fixture-login'},'JSON'],[ok({success:false,code:'fixture-login',message:'fixture-agent'}),'BUSINESS'],[ok(status('9')),'SCHEMA']]){
+ const r=await run({replies:[reply]});hasCode(r,'PRECHECK/'+code);assert.equal(r.calls.length,1);assert(!r.mem['cmcc31.attempt.'+DATE]);assert(!JSON.parse(r.mem[AUTH]).invalid);
+ }
+});
+test('auth HTTP diagnostics keep exact finite status and stage',async()=>{
+ for(const status of [401,403]){const r=await run({replies:[{status,body:'fixture-login'}]});hasCode(r,'PRECHECK/AUTH_HTTP:'+status);assert.equal(r.notes.length,1);}
+});
+test('local options headers and store diagnostics make zero requests',async()=>{
+ hasCode(await run({argument:'unknown=fixture-login'}),'OPTIONS/OPTIONS');
+ const m=store();m[AUTH]=JSON.stringify({capturedAt:T,headers:{cookie:'fixture-login'}});hasCode(await run({mem:m}),'LOCAL_AUTH/HEADERS');
+ hasCode(await run({throwRead:AUTH}),'LOCAL_AUTH/STORE_READ');
+ hasCode(await run({mem:{[AUTH]:'fixture-login'}}),'LOCAL_AUTH/STORE_JSON');
+ hasCode(await run({failStore:true}),'LOCK/STORE_WRITE');
+ hasCode(await run({throwWrite:LOCK}),'LOCK/STORE_WRITE');
+});
+test('corrupt lock fails closed without replacing it',async()=>{
+ const mem=store();mem[LOCK]='fixture-login';const r=await run({mem});hasCode(r,'LOCK/STORE_JSON');assert.equal(r.calls.length,0);assert.equal(mem[LOCK],'fixture-login');
+});
+test('intent store failure never sends signup',async()=>{
+ const r=await run({failWrite:'cmcc31.attempt.'+DATE,replies:[ok(status('0'))]});hasCode(r,'INTENT/STORE_WRITE');assert.equal(r.calls.length,1);
+});
+test('domark and verification failures preserve both codes and no retry',async()=>{
+ const r=await run({replies:[ok(status('0')),{error:'fixture-login'},{body:'fixture-agent'}]});hasCode(r,'DOMARK/NETWORK');hasCode(r,'VERIFY/JSON');assert.equal(r.calls.length,3);assert.equal(JSON.parse(r.mem['cmcc31.attempt.'+DATE]).state,'attempted');
+ const next=await run({mem:r.mem,replies:[ok(status('0'))]});assert.equal(next.calls.length,1);
+});
+test('successful verification retains ambiguous submission diagnostic',async()=>{
+ const r=await run({replies:[ok(status('0')),{status:503,body:'fixture-login'},ok(status('1'))]});hasCode(r,'DOMARK/HTTP:503');assert(r.notes.some(n=>n.includes('今日签到已由状态接口确认')));
+});
+test('verification auth failure is specific and emitted once',async()=>{
+ const r=await run({replies:[ok(status('0')),ok(marked),{status:403,body:'fixture-login'}]});hasCode(r,'VERIFY/AUTH_HTTP:403');assert.equal(r.notes.length,1);assert.equal(JSON.parse(r.mem['cmcc31.attempt.'+DATE]).state,'attempted');
+});
+test('capture parse failure is specific and preserves credentials',async()=>{
+ const mem=store(),before=mem[AUTH];const r=await run({mem,capture:capture(H,{status:200,body:'fixture-login'})});hasCode(r,'CAPTURE/JSON');assert.equal(mem[AUTH],before);assert.equal(r.calls.length,0);
 });
 (async()=>{for(const [name,fn]of cases){await fn();console.log('PASS '+name);}console.log(`\n${cases.length}/${cases.length} offline tests passed; all HTTP calls mocked; no live CMCC requests.`);})().catch(e=>{console.error(e);process.exitCode=1;});
